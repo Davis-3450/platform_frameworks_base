@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 
 import android.app.PropertyInvalidatedCache;
 import android.content.Intent;
+import android.content.pm.UserInfo;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.platform.test.annotations.DisableFlags;
@@ -67,6 +68,8 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+
+import java.util.ArrayList;
 
 /**
  * atest FrameworksServicesTests:LockSettingsServiceTests
@@ -680,6 +683,59 @@ public class LockSettingsServiceTests extends BaseLockSettingsServiceTests {
     @Test(expected=NullPointerException.class)
     public void testSetStringRejectsNullKey() {
         mService.setString(null, "value", 0);
+    }
+
+    @Test
+    public void testDualPinSwitchesToSecondaryUser() throws RemoteException {
+        final int dualUserId = 10;
+        final LockscreenCredential dualPin = newPin("111111");
+        final UserInfo dualUserInfo = new UserInfo(
+                dualUserId, null, null, UserInfo.FLAG_INITIALIZED | UserInfo.FLAG_FULL);
+        final ArrayList<UserInfo> dualProfiles = new ArrayList<>();
+        dualProfiles.add(dualUserInfo);
+
+        when(mUserManager.getUserInfo(eq(dualUserId))).thenReturn(dualUserInfo);
+        when(mUserManager.getProfiles(eq(dualUserId))).thenReturn(dualProfiles);
+        when(mActivityManager.switchUser(eq(dualUserId))).thenReturn(true);
+
+        mService.initializeSyntheticPassword(dualUserId);
+        setCredential(dualUserId, dualPin);
+
+        VerifyCredentialResponse response = mService.verifyCredential(
+                dualPin, PRIMARY_USER_ID, 0 /* flags */);
+
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager).switchUser(eq(dualUserId));
+    }
+
+    @Test
+    public void testDualPinDoesNotSwitchWhenTargetIsCurrentUser() throws RemoteException {
+        final LockscreenCredential primaryPin = newPin("000000");
+        setCredential(PRIMARY_USER_ID, primaryPin);
+
+        VerifyCredentialResponse response = mService.verifyCredential(
+                primaryPin, PRIMARY_USER_ID, 0 /* flags */);
+
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager, never()).switchUser(anyInt());
+    }
+
+    @Test
+    public void testDualPinFallsBackWhenTargetUserMissing() throws RemoteException {
+        final LockscreenCredential primaryPin = newPin("111111");
+        setCredential(PRIMARY_USER_ID, primaryPin);
+
+        VerifyCredentialResponse response = mService.verifyCredential(
+                primaryPin, PRIMARY_USER_ID, 0 /* flags */);
+
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager, never()).switchUser(anyInt());
     }
 
     private void checkRecordedFrpNotificationIntent() {
