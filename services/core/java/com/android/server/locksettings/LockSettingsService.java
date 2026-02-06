@@ -290,6 +290,7 @@ public class LockSettingsService extends ILockSettings.Stub {
     private final IStorageManager mStorageManager;
     private final IActivityManager mActivityManager;
     private final SyntheticPasswordManager mSpManager;
+    private final DualPinManager mDualPinManager;
 
     private final KeyStore mKeyStore;
     private final KeyStoreAuthorization mKeyStoreAuthorization;
@@ -665,6 +666,7 @@ public class LockSettingsService extends ILockSettings.Stub {
         mHandler = injector.getHandler(injector.getServiceThread());
         mStrongAuth = injector.getStrongAuth();
         mActivityManager = injector.getActivityManager();
+        mDualPinManager = new DualPinManager(mActivityManager);
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_USER_STARTING);
@@ -2356,6 +2358,12 @@ public class LockSettingsService extends ILockSettings.Stub {
         }
         Slogf.i(TAG, "Verifying lockscreen credential for user %d", userId);
 
+        final VerifyCredentialResponse dualPinResponse =
+                maybeHandleDualPinSwitch(credential, userId, progressCallback, flags);
+        if (dualPinResponse != null) {
+            return dualPinResponse;
+        }
+
         final AuthenticationResult authResult;
         VerifyCredentialResponse response;
 
@@ -2408,6 +2416,94 @@ public class LockSettingsService extends ILockSettings.Stub {
             final boolean success =
                     response.getResponseCode() == VerifyCredentialResponse.RESPONSE_OK;
             notifyLockSettingsStateListeners(success, userId);
+        }
+        return response;
+    }
+
+    @Nullable
+    private VerifyCredentialResponse maybeHandleDualPinSwitch(LockscreenCredential credential,
+            int currentUserId, @Nullable ICheckCredentialProgressCallback progressCallback,
+            @LockPatternUtils.VerifyFlag int flags) {
+        if (credential == null || credential.isNone() || !credential.isPin()) {
+            return null;
+        }
+        // MVP scope: only intercept lockscreen checks, not generic verifyCredential callers.
+        if (progressCallback == null) {
+            return null;
+        }
+        if (isSpecialUserId(currentUserId)) {
+            return null;
+        }
+        Slog.i(DualPinManager.TAG, "Credential attempt user=" + currentUserId + " type="
+                + LockPatternUtils.credentialTypeToString(credential.getType()) + " length="
+                + credential.size());
+        final int targetUserId = mDualPinManager.getTargetUserId(credential);
+        if (!mDualPinManager.shouldSwitchUser(currentUserId, targetUserId)) {
+            return null;
+        }
+        if (mUserManager.getUserInfo(targetUserId) == null) {
+            Slog.i(DualPinManager.TAG,
+                    "Target user " + targetUserId + " not found. Ignoring dual PIN.");
+            return null;
+        }
+
+        Slog.i(DualPinManager.TAG,
+                "Dual PIN entered for user " + currentUserId + "; verifying for user "
+                        + targetUserId);
+
+        final AuthenticationResult authResult;
+        VerifyCredentialResponse response;
+        synchronized (mSpManager) {
+            long protectorId = getCurrentLskfBasedProtectorId(targetUserId);
+            authResult = mSpManager.unlockLskfBasedProtector(
+                    getGateKeeperService(), protectorId, credential, targetUserId,
+                    null /* progressCallback */);
+            response = authResult.gkResponse;
+
+            if (response.getResponseCode() == VerifyCredentialResponse.RESPONSE_OK) {
+                if ((flags & VERIFY_FLAG_WRITE_REPAIR_MODE_PW) != 0) {
+                    if (!mSpManager.writeRepairModeCredentialLocked(protectorId, targetUserId)) {
+                        Slog.i(DualPinManager.TAG,
+                                "Failed to write repair mode credential for user "
+                                        + targetUserId);
+                        return VerifyCredentialResponse.ERROR;
+                    }
+                }
+                mBiometricDeferredQueue.addPendingLockoutResetForUser(targetUserId,
+                        authResult.syntheticPassword.deriveGkPassword());
+            }
+        }
+        if (response.getResponseCode() == VerifyCredentialResponse.RESPONSE_OK) {
+            Slog.i(DualPinManager.TAG, "Dual PIN verified. Switching to user " + targetUserId);
+            if (!mDualPinManager.switchUser(targetUserId)) {
+                Slog.w(DualPinManager.TAG, "Dual PIN verified but switchUser failed");
+                return VerifyCredentialResponse.ERROR;
+            }
+            try {
+                // Trigger keyguard dismissal only after switchUser was accepted.
+                progressCallback.onCredentialVerified();
+            } catch (RemoteException e) {
+                Slog.w(DualPinManager.TAG, "Progress callback failed after dual PIN switch", e);
+            }
+            onCredentialVerified(authResult.syntheticPassword,
+                    PasswordMetrics.computeForCredential(credential), targetUserId);
+            if ((flags & VERIFY_FLAG_REQUEST_GK_PW_HANDLE) != 0) {
+                final long gkHandle = storeGatekeeperPasswordTemporarily(
+                        authResult.syntheticPassword.deriveGkPassword());
+                response = new VerifyCredentialResponse.Builder()
+                        .setGatekeeperPasswordHandle(gkHandle)
+                        .build();
+            }
+            sendCredentialsOnUnlockIfRequired(credential, targetUserId);
+        } else if (response.getResponseCode() == VerifyCredentialResponse.RESPONSE_RETRY) {
+            if (response.getTimeout() > 0) {
+                requireStrongAuth(STRONG_AUTH_REQUIRED_AFTER_LOCKOUT, targetUserId);
+            }
+        }
+        if (reportPrimaryAuthAttempts()) {
+            final boolean success =
+                    response.getResponseCode() == VerifyCredentialResponse.RESPONSE_OK;
+            notifyLockSettingsStateListeners(success, targetUserId);
         }
         return response;
     }
