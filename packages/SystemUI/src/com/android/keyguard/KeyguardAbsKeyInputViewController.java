@@ -53,6 +53,7 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
     private final FalsingCollector mFalsingCollector;
     private final EmergencyButtonController mEmergencyButtonController;
     private final UserActivityNotifier mUserActivityNotifier;
+    private final DualSpacePinRouter mDualSpacePinRouter;
     private CountDownTimer mCountdownTimer;
     private boolean mDismissing;
     protected AsyncTask<?, ?, ?> mPendingLockCheck;
@@ -96,6 +97,7 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
         mFalsingCollector = falsingCollector;
         mEmergencyButtonController = emergencyButtonController;
         mUserActivityNotifier = userActivityNotifier;
+        mDualSpacePinRouter = new DualSpacePinRouter();
     }
 
     abstract void resetState();
@@ -184,6 +186,10 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
 
     void onPasswordChecked(int userId, boolean matched, int timeoutMs, boolean isValidPassword) {
         boolean dismissKeyguard = mSelectedUserInteractor.getSelectedUserId() == userId;
+        if (!dismissKeyguard && matched
+                && mDualSpacePinRouter.shouldDismissForTargetUser(userId, getSecurityMode())) {
+            dismissKeyguard = true;
+        }
         if (matched) {
             mBouncerHapticPlayer.playAuthenticationFeedback(
                     /* authenticationSucceeded = */true
@@ -226,15 +232,19 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
             mPendingLockCheck.cancel(false);
         }
 
-        final int userId = mSelectedUserInteractor.getSelectedUserId();
+        final int selectedUserId = mSelectedUserInteractor.getSelectedUserId();
         if (password.size() <= MINIMUM_PASSWORD_LENGTH_BEFORE_REPORT) {
             // to avoid accidental lockout, only count attempts that are long enough to be a
             // real password. This may require some tweaking.
             mView.setPasswordEntryInputEnabled(true);
-            onPasswordChecked(userId, false /* matched */, 0, false /* not valid - too short */);
+            onPasswordChecked(selectedUserId, false /* matched */, 0,
+                    false /* not valid - too short */);
             password.zeroize();
             return;
         }
+
+        final int userId = mDualSpacePinRouter.resolveTargetUserId(
+                password, selectedUserId, getSecurityMode());
 
         mLatencyTracker.onActionStart(ACTION_CHECK_CREDENTIAL);
         mLatencyTracker.onActionStart(ACTION_CHECK_CREDENTIAL_UNLOCKED);
