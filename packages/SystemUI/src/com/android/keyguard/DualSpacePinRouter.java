@@ -98,6 +98,9 @@ final class DualSpacePinRouter {
         }
 
         final byte[] enteredCredential = credential.getCredential();
+        if (enteredCredential == null) {
+            return false;
+        }
         final byte[] configuredBytes = configuredPin.getBytes(StandardCharsets.UTF_8);
         if (enteredCredential.length != configuredBytes.length) {
             return false;

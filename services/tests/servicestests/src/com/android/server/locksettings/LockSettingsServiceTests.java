@@ -42,6 +42,7 @@ import static org.mockito.Mockito.when;
 
 import android.app.PropertyInvalidatedCache;
 import android.content.Intent;
+import android.content.pm.UserInfo;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.platform.test.annotations.DisableFlags;
@@ -58,6 +59,7 @@ import android.text.TextUtils;
 import androidx.test.filters.SmallTest;
 import androidx.test.runner.AndroidJUnit4;
 
+import com.android.internal.widget.ICheckCredentialProgressCallback;
 import com.android.internal.widget.LockPatternUtils;
 import com.android.internal.widget.LockSettingsStateListener;
 import com.android.internal.widget.LockscreenCredential;
@@ -68,6 +70,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.util.ArrayList;
+
 /**
  * atest FrameworksServicesTests:LockSettingsServiceTests
  */
@@ -75,6 +79,13 @@ import org.junit.runner.RunWith;
 @Presubmit
 @RunWith(AndroidJUnit4.class)
 public class LockSettingsServiceTests extends BaseLockSettingsServiceTests {
+    private static final ICheckCredentialProgressCallback NO_OP_PROGRESS_CALLBACK =
+            new ICheckCredentialProgressCallback.Stub() {
+                @Override
+                public void onCredentialVerified() {
+                }
+            };
+
     @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     @Rule
     public final CheckFlagsRule mCheckFlagsRule = DeviceFlagsValueProvider.createCheckFlagsRule();
@@ -82,6 +93,7 @@ public class LockSettingsServiceTests extends BaseLockSettingsServiceTests {
     @Before
     public void setUp() {
         PropertyInvalidatedCache.disableForTestMode();
+        mInjector.clearDualSpacePinPropertiesForTest();
         mService.initializeSyntheticPassword(PRIMARY_USER_ID);
         mService.initializeSyntheticPassword(MANAGED_PROFILE_USER_ID);
     }
@@ -680,6 +692,112 @@ public class LockSettingsServiceTests extends BaseLockSettingsServiceTests {
     @Test(expected=NullPointerException.class)
     public void testSetStringRejectsNullKey() {
         mService.setString(null, "value", 0);
+    }
+
+    @Test
+    public void testDualSpacePinSwitchesToMappedForegroundUser() throws RemoteException {
+        final int dualUserId = 10;
+        final LockscreenCredential dualPin = newPin("111111");
+        final UserInfo dualUserInfo = new UserInfo(
+                dualUserId, null, null, UserInfo.FLAG_INITIALIZED | UserInfo.FLAG_FULL);
+        final ArrayList<UserInfo> dualProfiles = new ArrayList<>();
+        dualProfiles.add(dualUserInfo);
+
+        mInjector.setDualSpacePinPropertiesForTest(
+                true, PRIMARY_USER_ID, "000000", dualUserId, "111111");
+        when(mUserManager.getUserInfo(eq(dualUserId))).thenReturn(dualUserInfo);
+        when(mUserManager.getProfiles(eq(dualUserId))).thenReturn(dualProfiles);
+        when(mActivityManager.getCurrentUser()).thenReturn(mPrimaryUserInfo);
+        when(mActivityManager.switchUser(eq(dualUserId))).thenReturn(true);
+
+        mService.initializeSyntheticPassword(dualUserId);
+        setCredential(dualUserId, dualPin);
+
+        VerifyCredentialResponse response = mService.checkCredential(
+                dualPin, dualUserId, NO_OP_PROGRESS_CALLBACK);
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager).switchUser(eq(dualUserId));
+    }
+
+    @Test
+    public void testDualSpacePinNoSwitchWhenAlreadyForeground() throws RemoteException {
+        final int dualUserId = 10;
+        final LockscreenCredential dualPin = newPin("111111");
+        final UserInfo dualUserInfo = new UserInfo(
+                dualUserId, null, null, UserInfo.FLAG_INITIALIZED | UserInfo.FLAG_FULL);
+        final ArrayList<UserInfo> dualProfiles = new ArrayList<>();
+        dualProfiles.add(dualUserInfo);
+
+        mInjector.setDualSpacePinPropertiesForTest(
+                true, PRIMARY_USER_ID, "000000", dualUserId, "111111");
+        when(mUserManager.getUserInfo(eq(dualUserId))).thenReturn(dualUserInfo);
+        when(mUserManager.getProfiles(eq(dualUserId))).thenReturn(dualProfiles);
+        when(mActivityManager.getCurrentUser()).thenReturn(dualUserInfo);
+
+        mService.initializeSyntheticPassword(dualUserId);
+        setCredential(dualUserId, dualPin);
+
+        VerifyCredentialResponse response = mService.checkCredential(
+                dualPin, dualUserId, NO_OP_PROGRESS_CALLBACK);
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager, never()).switchUser(anyInt());
+    }
+
+    @Test
+    public void testDualSpacePinNoSwitchWhenFeatureDisabled() throws RemoteException {
+        final int dualUserId = 10;
+        final LockscreenCredential dualPin = newPin("111111");
+        final UserInfo dualUserInfo = new UserInfo(
+                dualUserId, null, null, UserInfo.FLAG_INITIALIZED | UserInfo.FLAG_FULL);
+        final ArrayList<UserInfo> dualProfiles = new ArrayList<>();
+        dualProfiles.add(dualUserInfo);
+
+        mInjector.setDualSpacePinPropertiesForTest(
+                false, PRIMARY_USER_ID, "000000", dualUserId, "111111");
+        when(mUserManager.getUserInfo(eq(dualUserId))).thenReturn(dualUserInfo);
+        when(mUserManager.getProfiles(eq(dualUserId))).thenReturn(dualProfiles);
+        when(mActivityManager.getCurrentUser()).thenReturn(mPrimaryUserInfo);
+
+        mService.initializeSyntheticPassword(dualUserId);
+        setCredential(dualUserId, dualPin);
+
+        VerifyCredentialResponse response = mService.checkCredential(
+                dualPin, dualUserId, NO_OP_PROGRESS_CALLBACK);
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager, never()).switchUser(anyInt());
+    }
+
+    @Test
+    public void testDualSpacePinNoSwitchWhenCredentialNotMappedToVerifiedUser()
+            throws RemoteException {
+        final int dualUserId = 10;
+        final LockscreenCredential dualUserPin = newPin("222222");
+        final UserInfo dualUserInfo = new UserInfo(
+                dualUserId, null, null, UserInfo.FLAG_INITIALIZED | UserInfo.FLAG_FULL);
+        final ArrayList<UserInfo> dualProfiles = new ArrayList<>();
+        dualProfiles.add(dualUserInfo);
+
+        mInjector.setDualSpacePinPropertiesForTest(
+                true, PRIMARY_USER_ID, "000000", dualUserId, "111111");
+        when(mUserManager.getUserInfo(eq(dualUserId))).thenReturn(dualUserInfo);
+        when(mUserManager.getProfiles(eq(dualUserId))).thenReturn(dualProfiles);
+        when(mActivityManager.getCurrentUser()).thenReturn(mPrimaryUserInfo);
+
+        mService.initializeSyntheticPassword(dualUserId);
+        setCredential(dualUserId, dualUserPin);
+
+        VerifyCredentialResponse response = mService.checkCredential(
+                dualUserPin, dualUserId, NO_OP_PROGRESS_CALLBACK);
+        assertEquals(GateKeeperResponse.RESPONSE_OK, response.getResponseCode());
+
+        flushHandlerTasks();
+        verify(mActivityManager, never()).switchUser(anyInt());
     }
 
     private void checkRecordedFrpNotificationIntent() {

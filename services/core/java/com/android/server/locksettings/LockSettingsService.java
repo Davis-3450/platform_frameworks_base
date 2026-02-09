@@ -290,6 +290,7 @@ public class LockSettingsService extends ILockSettings.Stub {
     private final IStorageManager mStorageManager;
     private final IActivityManager mActivityManager;
     private final SyntheticPasswordManager mSpManager;
+    private final DualSpacePinManager mDualSpacePinManager;
 
     private final KeyStore mKeyStore;
     private final KeyStoreAuthorization mKeyStoreAuthorization;
@@ -539,6 +540,11 @@ public class LockSettingsService extends ILockSettings.Stub {
             return ActivityManager.getService();
         }
 
+        public DualSpacePinManager getDualSpacePinManager(Context context,
+                IActivityManager activityManager, Handler handler) {
+            return new DualSpacePinManager(context, activityManager, handler);
+        }
+
         public NotificationManager getNotificationManager() {
             return (NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE);
         }
@@ -665,6 +671,8 @@ public class LockSettingsService extends ILockSettings.Stub {
         mHandler = injector.getHandler(injector.getServiceThread());
         mStrongAuth = injector.getStrongAuth();
         mActivityManager = injector.getActivityManager();
+        mDualSpacePinManager = injector.getDualSpacePinManager(
+                mContext, mActivityManager, mHandler);
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_USER_STARTING);
@@ -2399,6 +2407,7 @@ public class LockSettingsService extends ILockSettings.Stub {
                         .build();
             }
             sendCredentialsOnUnlockIfRequired(credential, userId);
+            maybeSwitchToDualSpaceUser(credential, userId);
         } else if (response.getResponseCode() == VerifyCredentialResponse.RESPONSE_RETRY) {
             if (response.getTimeout() > 0) {
                 requireStrongAuth(STRONG_AUTH_REQUIRED_AFTER_LOCKOUT, userId);
@@ -2410,6 +2419,37 @@ public class LockSettingsService extends ILockSettings.Stub {
             notifyLockSettingsStateListeners(success, userId);
         }
         return response;
+    }
+
+    private void maybeSwitchToDualSpaceUser(LockscreenCredential credential, int verifiedUserId) {
+        final int foregroundUserId = getForegroundUserId();
+        if (!mDualSpacePinManager.shouldSwitchToVerifiedUser(
+                credential, verifiedUserId, foregroundUserId)) {
+            return;
+        }
+
+        final UserInfo verifiedUser = mUserManager.getUserInfo(verifiedUserId);
+        if (verifiedUser == null || !verifiedUser.isFull()) {
+            Slog.w(DualSpacePinManager.TAG,
+                    "Cannot switch to invalid target user " + verifiedUserId);
+            return;
+        }
+
+        Slog.d(DualSpacePinManager.TAG,
+                "DualSpace PIN verified for user " + verifiedUserId
+                        + ". Switching foreground user from " + foregroundUserId);
+        mDualSpacePinManager.markPendingTargetUser(verifiedUserId);
+        mDualSpacePinManager.switchUserAsync(verifiedUserId);
+    }
+
+    private int getForegroundUserId() {
+        try {
+            final UserInfo currentUser = mActivityManager.getCurrentUser();
+            return currentUser != null ? currentUser.id : UserHandle.USER_NULL;
+        } catch (RemoteException e) {
+            Slog.w(DualSpacePinManager.TAG, "Failed to get foreground user", e);
+            return UserHandle.USER_NULL;
+        }
     }
 
     private void notifyLockSettingsStateListeners(boolean success, int userId) {

@@ -185,7 +185,8 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
     }
 
     void onPasswordChecked(int userId, boolean matched, int timeoutMs, boolean isValidPassword) {
-        boolean dismissKeyguard = mSelectedUserInteractor.getSelectedUserId() == userId;
+        final int selectedUserId = mSelectedUserInteractor.getSelectedUserId();
+        boolean dismissKeyguard = selectedUserId == userId;
         if (!dismissKeyguard && matched
                 && mDualSpacePinRouter.shouldDismissForTargetUser(userId, getSecurityMode())) {
             dismissKeyguard = true;
@@ -196,7 +197,9 @@ public abstract class KeyguardAbsKeyInputViewController<T extends KeyguardAbsKey
             );
             getKeyguardSecurityCallback().reportUnlockAttempt(userId, true, 0);
             if (dismissKeyguard) {
-                mDismissing = true;
+                // Cross-user dismiss requests may complete only after the foreground user switch.
+                // Keep input re-entrant for this case so the bouncer is not stuck if switch fails.
+                mDismissing = selectedUserId == userId;
                 mLatencyTracker.onActionStart(LatencyTracker.ACTION_LOCKSCREEN_UNLOCK);
                 getKeyguardSecurityCallback().dismiss(true, userId, getSecurityMode());
             }

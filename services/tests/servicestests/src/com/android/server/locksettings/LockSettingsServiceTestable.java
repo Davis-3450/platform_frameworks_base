@@ -41,6 +41,8 @@ import com.android.server.pm.UserManagerInternal;
 
 import java.io.FileNotFoundException;
 import java.security.KeyStore;
+import java.util.HashMap;
+import java.util.Map;
 
 public class LockSettingsServiceTestable extends LockSettingsService {
     private Intent mSavedFrpNotificationIntent = null;
@@ -58,6 +60,8 @@ public class LockSettingsServiceTestable extends LockSettingsService {
         private RecoverableKeyStoreManager mRecoverableKeyStoreManager;
         private UserManagerInternal mUserManagerInternal;
         private DeviceStateCache mDeviceStateCache;
+        private final TestPropertySource mDualSpacePropertySource = new TestPropertySource();
+        private DualSpacePinManager mDualSpacePinManager;
 
         public boolean mIsHeadlessSystemUserMode = false;
         public boolean mIsMainUserPermanentAdmin = false;
@@ -103,6 +107,16 @@ public class LockSettingsServiceTestable extends LockSettingsService {
         @Override
         public IActivityManager getActivityManager() {
             return mActivityManager;
+        }
+
+        @Override
+        public DualSpacePinManager getDualSpacePinManager(Context context,
+                IActivityManager activityManager, Handler handler) {
+            if (mDualSpacePinManager == null) {
+                mDualSpacePinManager = new DualSpacePinManager(
+                        context, activityManager, handler, mDualSpacePropertySource);
+            }
+            return mDualSpacePinManager;
         }
 
         @Override
@@ -153,6 +167,49 @@ public class LockSettingsServiceTestable extends LockSettingsService {
         @Override
         public boolean isMainUserPermanentAdmin() {
             return mIsMainUserPermanentAdmin;
+        }
+
+        public void setDualSpacePinPropertiesForTest(boolean enabled, int user1, String pin1,
+                int user2, String pin2) {
+            mDualSpacePropertySource.setBoolean("persist.sys.dualspace.enabled", enabled);
+            mDualSpacePropertySource.setString(
+                    "persist.sys.dualspace.user1", Integer.toString(user1));
+            mDualSpacePropertySource.setString("persist.sys.dualspace.pin1", pin1);
+            mDualSpacePropertySource.setString(
+                    "persist.sys.dualspace.user2", Integer.toString(user2));
+            mDualSpacePropertySource.setString("persist.sys.dualspace.pin2", pin2);
+        }
+
+        public void clearDualSpacePinPropertiesForTest() {
+            mDualSpacePropertySource.clear();
+        }
+
+        private static final class TestPropertySource implements DualSpacePinManager.PropertySource {
+            private final Map<String, String> mValues = new HashMap<>();
+
+            @Override
+            public boolean getBoolean(String key, boolean defaultValue) {
+                final String value = mValues.get(key);
+                return value == null ? defaultValue : Boolean.parseBoolean(value);
+            }
+
+            @Override
+            public String get(String key, String defaultValue) {
+                final String value = mValues.get(key);
+                return value == null ? defaultValue : value;
+            }
+
+            void setBoolean(String key, boolean value) {
+                mValues.put(key, Boolean.toString(value));
+            }
+
+            void setString(String key, String value) {
+                mValues.put(key, value);
+            }
+
+            void clear() {
+                mValues.clear();
+            }
         }
     }
 
