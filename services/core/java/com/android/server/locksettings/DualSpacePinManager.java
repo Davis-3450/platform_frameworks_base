@@ -126,10 +126,12 @@ final class DualSpacePinManager {
             try {
                 if (!mActivityManager.switchUser(targetUserId)) {
                     Slog.w(TAG, "switchUser(" + targetUserId + ") returned false");
+                    mHandler.removeCallbacks(mClearPendingRunnable);
                     clearPendingTargetUser();
                 }
             } catch (RemoteException e) {
                 Slog.w(TAG, "switchUser(" + targetUserId + ") failed", e);
+                mHandler.removeCallbacks(mClearPendingRunnable);
                 clearPendingTargetUser();
             }
         });
